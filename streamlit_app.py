@@ -48,29 +48,58 @@ TIMEFRAMES = {
 }
 
 # ------------------------------------------------------------- data layer ---
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch(ticker: str, interval: str, period: str) -> pd.DataFrame:
-    d = yf.download(ticker, period=period, interval=interval,
-                    auto_adjust=False, progress=False)
-    if isinstance(d.columns, pd.MultiIndex):
-        d.columns = d.columns.get_level_values(0)
-    return d[["Open", "High", "Low", "Close", "Volume"]].dropna()
+import time
+
+def _split_batch(raw: pd.DataFrame, tickers: list[str]) -> dict:
+    """Split a multi-ticker yf.download result into per-ticker OHLCV frames."""
+    out = {}
+    cols = ["Open", "High", "Low", "Close", "Volume"]
+    for t in tickers:
+        try:
+            if isinstance(raw.columns, pd.MultiIndex):
+                d = raw[t] if t in raw.columns.get_level_values(0) else raw.xs(
+                    t, axis=1, level=1)
+            else:                       # single-ticker result
+                d = raw
+            d = d[cols].dropna()
+            if len(d):
+                out[t] = d
+        except Exception:
+            pass
+    return out
 
 
-@st.cache_data(ttl=600, show_spinner=False)
-def daily_trend_bullish(ticker: str):
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_batch(tickers: tuple, interval: str, period: str) -> dict:
+    """ONE request for the whole watchlist, with retry/backoff on rate limits.
+    Cached 15 min so reruns / other viewers don't re-hit Yahoo."""
+    tickers = list(tickers)
+    last_err = None
+    for attempt in range(3):
+        try:
+            raw = yf.download(tickers, period=period, interval=interval,
+                              auto_adjust=False, progress=False,
+                              group_by="ticker", threads=False)
+            if raw is not None and len(raw):
+                got = _split_batch(raw, tickers)
+                if got:
+                    return got
+            last_err = "empty response"
+        except Exception as e:
+            last_err = str(e)
+        time.sleep(8 * (attempt + 1))          # 8s, 16s backoff
+    raise RuntimeError(f"Yahoo rate-limited all attempts: {last_err}")
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_daily_batch(tickers: tuple) -> dict:
+    """Daily data for HTF/Nifty filters — one request, cached 30 min."""
+    return fetch_batch(tickers, "1d", "1y")
+
+
+def trend_bullish(df: pd.DataFrame | None):
     try:
-        d = fetch(ticker, "1d", "6mo")
-        return bool(d["Close"].iloc[-1] > ema(d["Close"], 50).iloc[-1])
-    except Exception:
-        return None
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def nifty_bullish():
-    try:
-        d = fetch("^NSEI", "1d", "6mo")
-        return bool(d["Close"].iloc[-1] > ema(d["Close"], 50).iloc[-1])
+        return bool(df["Close"].iloc[-1] > ema(df["Close"], 50).iloc[-1])
     except Exception:
         return None
 
@@ -187,26 +216,48 @@ symbols = symbols[:12]
 # ------------------------------------------------------------------- scan ---
 if run or "results" not in st.session_state or \
         st.session_state.get("scan_key") != (symbols_txt, tf_label, capital, risk_pct):
-    mkt = nifty_bullish()
     results, errors = {}, []
-    prog = st.progress(0.0, text="Scanning watchlist…")
-    for i, sym in enumerate(symbols):
+    resolved, notes = [], []
+    for sym in symbols:
         t, note = resolve(sym)
         if note:
             errors.append(f"{sym} → {t}: {note}")
+        resolved.append(t)
+
+    with st.spinner("Fetching data (single batched request)…"):
+        # one daily batch: all tickers + Nifty (covers HTF filter + market filter)
+        daily = {}
         try:
-            df = fetch(t, interval, period)
-            if len(df) < 60:
-                raise ValueError("not enough bars for this timeframe")
-            htf = daily_trend_bullish(t) if mode == "intraday" else None
+            daily = fetch_daily_batch(tuple(sorted(set(resolved + ["^NSEI"]))))
+        except Exception as e:
+            errors.append(f"Daily data: {e}")
+        mkt = trend_bullish(daily.get("^NSEI"))
+
+        # intraday needs a second batch at the chosen interval; swing reuses daily
+        if mode == "intraday":
+            try:
+                frames = fetch_batch(tuple(sorted(set(resolved))), interval, period)
+            except Exception as e:
+                frames = {}
+                errors.append(f"Intraday data: {e}")
+        else:
+            frames = daily
+
+    prog = st.progress(0.0, text="Analysing…")
+    for i, t in enumerate(resolved):
+        try:
+            df = frames.get(t)
+            if df is None or len(df) < 60:
+                raise ValueError("no data / not enough bars (rate-limited or bad symbol)")
+            htf = trend_bullish(daily.get(t)) if mode == "intraday" else None
             r = analyse_v2(df, mode=mode, htf_bullish=htf, market_bullish=mkt,
                            capital=capital, risk_pct=risk_pct)
             r["prev_close"] = float(df["Close"].iloc[-2])
             results[t] = r
         except Exception as e:
             errors.append(f"{t}: {e}")
-        prog.progress((i + 1) / len(symbols),
-                      text=f"Scanning {t} ({i+1}/{len(symbols)})")
+        prog.progress((i + 1) / max(len(resolved), 1),
+                      text=f"Analysing {t} ({i+1}/{len(resolved)})")
     prog.empty()
     st.session_state.update(results=results, errors=errors, market=mkt,
                             scan_key=(symbols_txt, tf_label, capital, risk_pct))
