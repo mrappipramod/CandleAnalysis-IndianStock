@@ -75,9 +75,18 @@ def nifty_bullish():
         return None
 
 
-def resolve(sym: str) -> str:
+# Renamed/delisted tickers (kept up to date manually)
+REMAP = {
+    "TATAMOTORS": ("TMPV", "Tata Motors demerged Oct 2025 — passenger business is TMPV, commercial is TMCV"),
+    "TATAMOTORS.NS": ("TMPV.NS", "Tata Motors demerged Oct 2025 — passenger business is TMPV, commercial is TMCV"),
+}
+
+def resolve(sym: str) -> tuple[str, str | None]:
     s = sym.strip().upper()
-    return s if "." in s else s + ".NS"
+    note = None
+    if s in REMAP:
+        s, note = REMAP[s]
+    return (s if "." in s else s + ".NS"), note
 
 # ------------------------------------------------------------------ chart ---
 def make_fig(df, candle_mode, mode, extras):
@@ -155,13 +164,13 @@ def make_fig(df, candle_mode, mode, extras):
 with st.sidebar:
     st.title("📈 Scan settings")
     symbols_txt = st.text_area("Watchlist (one symbol per line)",
-                               "RELIANCE\nTCS\nHDFCBANK\nINFY\nTATAMOTORS\nICICIBANK",
+                               "RELIANCE\nTCS\nHDFCBANK\nINFY\nTMPV\nICICIBANK",
                                height=170)
     tf_label = st.selectbox("Timeframe", list(TIMEFRAMES.keys()))
     candle_mode = st.radio("Candles", ["Standard", "Heikin-Ashi"], horizontal=True)
     capital = st.number_input("Capital (₹)", 10000, 100000000, 100000, step=10000)
     risk_pct = st.number_input("Risk per trade (%)", 0.25, 5.0, 1.0, step=0.25)
-    run = st.button("Scan watchlist", type="primary", use_container_width=True)
+    run = st.button("Scan watchlist", type="primary", width="stretch")
     st.caption("NSE symbols — '.NS' added automatically. "
                "Educational analysis, not investment advice.")
 
@@ -182,7 +191,9 @@ if run or "results" not in st.session_state or \
     results, errors = {}, []
     prog = st.progress(0.0, text="Scanning watchlist…")
     for i, sym in enumerate(symbols):
-        t = resolve(sym)
+        t, note = resolve(sym)
+        if note:
+            errors.append(f"{sym} → {t}: {note}")
         try:
             df = fetch(t, interval, period)
             if len(df) < 60:
@@ -214,7 +225,7 @@ elif mkt is False:
     st.error("Nifty 50 filter: **bearish** — index below its daily 50 EMA. "
              "Be selective with longs.", icon="🔴")
 for e in errors:
-    st.warning(f"Skipped {e}")
+    st.warning(e if "\u2192" in e or "→" in e else f"Skipped {e}")
 
 if not results:
     st.info("Enter a watchlist in the sidebar and press **Scan watchlist**.")
@@ -235,7 +246,7 @@ def _style(row):
 st.subheader("Watchlist scan")
 st.dataframe(tbl.style.apply(_style, axis=1)
              .format({"Price ₹": "{:.2f}", "Change %": "{:+.2f}", "Score": "{:+d}"}),
-             use_container_width=True, hide_index=True)
+             width="stretch", hide_index=True)
 
 # ----------------------------------------------------------------- detail ---
 sel = st.selectbox("Open detail view", list(tbl["Symbol"]))
@@ -287,7 +298,7 @@ with left:
 with right:
     st.plotly_chart(make_fig(r["df"], candle_mode, r.get("mode", "swing"),
                              r.get("extras")),
-                    use_container_width=True,
+                    width="stretch",
                     config={"scrollZoom": True, "displaylogo": False})
     st.markdown('<p class="note"><b>Reading it like a pro:</b> Standard candles for exact '
                 'patterns and entries; Heikin-Ashi to hold the trend. Intraday mode adds '
