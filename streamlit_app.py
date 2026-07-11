@@ -170,7 +170,7 @@ with st.sidebar:
     candle_mode = st.radio("Candles", ["Standard", "Heikin-Ashi"], horizontal=True)
     capital = st.number_input("Capital (₹)", 10000, 100000000, 100000, step=10000)
     risk_pct = st.number_input("Risk per trade (%)", 0.25, 5.0, 1.0, step=0.25)
-    run = st.button("Scan watchlist", type="primary", width="stretch")
+    run = st.button("Scan watchlist", type="primary", use_container_width=True)
     st.caption("NSE symbols — '.NS' added automatically. "
                "Educational analysis, not investment advice.")
 
@@ -246,7 +246,7 @@ def _style(row):
 st.subheader("Watchlist scan")
 st.dataframe(tbl.style.apply(_style, axis=1)
              .format({"Price ₹": "{:.2f}", "Change %": "{:+.2f}", "Score": "{:+d}"}),
-             width="stretch", hide_index=True)
+             use_container_width=True, hide_index=True)
 
 # ----------------------------------------------------------------- detail ---
 sel = st.selectbox("Open detail view", list(tbl["Symbol"]))
@@ -298,7 +298,7 @@ with left:
 with right:
     st.plotly_chart(make_fig(r["df"], candle_mode, r.get("mode", "swing"),
                              r.get("extras")),
-                    width="stretch",
+                    use_container_width=True,
                     config={"scrollZoom": True, "displaylogo": False})
     st.markdown('<p class="note"><b>Reading it like a pro:</b> Standard candles for exact '
                 'patterns and entries; Heikin-Ashi to hold the trend. Intraday mode adds '
