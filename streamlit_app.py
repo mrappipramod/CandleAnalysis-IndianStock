@@ -1,322 +1,358 @@
 """
-Nifty 500 Pro Screener — merged edition.
+streamlit_app.py — Indian Stock Analyzer for Streamlit Community Cloud.
 
-Keeps: full Nifty 500 universe (NSE CSV), industry tags, setup tabs,
-CSV export, macro Nifty filter, chart viewer, TradingView dark theme.
+Multi-stock screener + drill-down detail view.
+Timeframes: 1d (swing) / 1h / 15m (intraday with VWAP, Supertrend, pivots).
+Reuses analysis.py unchanged.
 
-Adds / fixes:
-  • Batched downloads (chunks of ~75 tickers, ONE request per chunk,
-    retry with backoff) instead of 500 threaded calls — rate-limit friendly.
-  • Visible failure count — silent data loss is dangerous in a trading tool.
-  • RSI NaN -> 50 (neutral), not 100 (fake overbought).
-  • 20-day breakout uses the High column and the PRIOR bar's high.
-  • Stop-loss capped with ATR so risk per trade stays sane.
-  • Chart viewer reuses already-downloaded data (no extra Yahoo calls),
-    adds volume pane + breakout level.
-
-Run:  streamlit run streamlit_app.py
+Run locally:  streamlit run streamlit_app.py
 """
 
-import io
-import time
-
-import numpy as np
 import pandas as pd
-import requests
 import streamlit as st
 import yfinance as yf
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-# ==========================================
-# 1. PAGE CONFIG & TRADINGVIEW DARK THEME
-# ==========================================
-st.set_page_config(page_title="Nifty 500 Pro Screener", layout="wide", page_icon="📈")
+from analysis import analyse_v2, ema, heikin_ashi
+
+# ---------------------------------------------------------------- config ----
+st.set_page_config(page_title="Indian Stock Analyzer", page_icon="📈",
+                   layout="wide")
+
+INK, MUTED, GRID = "#0F1729", "#5B6472", "#E7EBF2"
+BULL, BEAR, INDIGO, AMBER = "#0B9E5B", "#E23D3D", "#3538CD", "#E08A00"
+VCOL = {"enter": BULL, "wait": AMBER, "avoid": BEAR}
 
 st.markdown("""
 <style>
-.stApp { background-color: #131722; color: #d1d4dc; }
-h1,h2,h3,h4,h5,h6,p,div,span,label { color: #d1d4dc !important; }
-[data-testid="stDataFrame"] { background-color: #1e222d; border-radius: 8px; }
-[data-testid="stMetric"] { background-color: #1e222d; border-radius: 8px; padding: 10px; }
-</style>
-""", unsafe_allow_html=True)
+  .stApp { background:#EEF1F6; }
+  h1,h2,h3 { letter-spacing:-.02em; }
+  .badge { display:inline-block; color:#fff; font-weight:700; letter-spacing:.06em;
+           padding:6px 16px; border-radius:999px; font-size:15px; }
+  .kv { display:flex; justify-content:space-between; padding:6px 0;
+        border-bottom:1px solid #F1F3F7; font-size:14px; }
+  .kv b { font-family:monospace; }
+  .note { color:#5B6472; font-size:12.5px; line-height:1.5; }
+  .check { display:flex; gap:10px; padding:9px 0; border-bottom:1px solid #F1F3F7; }
+  .dot { width:9px; height:9px; border-radius:50%; margin-top:5px; flex:0 0 auto; }
+  .clabel { font-weight:600; font-size:13.5px; }
+  .ctag { font-size:11px; font-weight:700; float:right; }
+  .cnote { color:#5B6472; font-size:12.5px; }
+</style>""", unsafe_allow_html=True)
 
-st.title("📈 Nifty 500 Pro Screener")
-st.caption("Full-universe scan • Batched data (rate-limit friendly) • Risk management • Auto-charting")
-st.markdown("---")
+TIMEFRAMES = {
+    "1 day — swing":     ("1d",  "1y",  "swing"),
+    "1 hour — intraday": ("60m", "3mo", "intraday"),
+    "15 min — intraday": ("15m", "1mo", "intraday"),
+}
 
-# ==========================================
-# 2. UNIVERSE: NIFTY 500 LIST FROM NSE
-# ==========================================
-@st.cache_data(ttl=86400, show_spinner=False)
-def fetch_nifty500_tickers():
-    url = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
-    headers = {"User-Agent": "Mozilla/5.0"}
-    r = requests.get(url, headers=headers, timeout=15)
-    r.raise_for_status()
-    df = pd.read_csv(io.StringIO(r.text))
-    df["Yahoo_Symbol"] = df["Symbol"].str.strip() + ".NS"
-    return list(df["Yahoo_Symbol"]), dict(zip(df["Yahoo_Symbol"], df["Industry"]))
+# ------------------------------------------------------------- data layer ---
+import time
 
-# ==========================================
-# 3. BATCHED DATA LAYER (the big fix)
-# ==========================================
-CHUNK = 75          # tickers per request — 500 stocks ≈ 7 requests total
-PERIOD = "6mo"
-
-def _split_batch(raw: pd.DataFrame, tickers: list) -> dict:
-    out, cols = {}, ["Open", "High", "Low", "Close", "Volume"]
+def _split_batch(raw: pd.DataFrame, tickers: list[str]) -> dict:
+    """Split a multi-ticker yf.download result into per-ticker OHLCV frames."""
+    out = {}
+    cols = ["Open", "High", "Low", "Close", "Volume"]
     for t in tickers:
         try:
-            d = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
+            if isinstance(raw.columns, pd.MultiIndex):
+                d = raw[t] if t in raw.columns.get_level_values(0) else raw.xs(
+                    t, axis=1, level=1)
+            else:                       # single-ticker result
+                d = raw
             d = d[cols].dropna()
-            if len(d) >= 30:
+            if len(d):
                 out[t] = d
         except Exception:
             pass
     return out
 
 
-@st.cache_data(ttl=900, show_spinner=False)   # 15-min shared cache
-def fetch_universe(tickers: tuple) -> tuple:
-    """Download the whole universe in chunked batch requests with retry.
-    Returns (frames_dict, failed_list)."""
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_batch(tickers: tuple, interval: str, period: str) -> dict:
+    """ONE request for the whole watchlist, with retry/backoff on rate limits.
+    Cached 15 min so reruns / other viewers don't re-hit Yahoo."""
     tickers = list(tickers)
-    frames, failed = {}, []
-    chunks = [tickers[i:i + CHUNK] for i in range(0, len(tickers), CHUNK)]
-    for chunk in chunks:
-        got = {}
-        for attempt in range(3):
-            try:
-                raw = yf.download(chunk, period=PERIOD, interval="1d",
-                                  auto_adjust=False, progress=False,
-                                  group_by="ticker", threads=False)
-                if raw is not None and len(raw):
-                    got = _split_batch(raw, chunk)
+    last_err = None
+    for attempt in range(3):
+        try:
+            raw = yf.download(tickers, period=period, interval=interval,
+                              auto_adjust=False, progress=False,
+                              group_by="ticker", threads=False)
+            if raw is not None and len(raw):
+                got = _split_batch(raw, tickers)
                 if got:
-                    break
-            except Exception:
-                pass
-            time.sleep(6 * (attempt + 1))     # 6s, 12s backoff
-        frames.update(got)
-        failed += [t for t in chunk if t not in got]
-        time.sleep(1.0)                        # be polite between chunks
-    return frames, failed
+                    return got
+            last_err = "empty response"
+        except Exception as e:
+            last_err = str(e)
+        time.sleep(8 * (attempt + 1))          # 8s, 16s backoff
+    raise RuntimeError(f"Yahoo rate-limited all attempts: {last_err}")
 
-# ==========================================
-# 4. INDICATORS (fixed math)
-# ==========================================
-def compute_indicators(df: pd.DataFrame):
-    close, high, low = df["Close"], df["High"], df["Low"]
 
-    # Wilder RSI — NaN filled with 50 (neutral), NOT 100
-    delta = close.diff()
-    gain = delta.where(delta > 0, 0.0)
-    loss = -delta.where(delta < 0, 0.0)
-    avg_gain = gain.ewm(alpha=1/14, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1/14, adjust=False).mean()
-    rs = avg_gain / avg_loss.replace(0, np.nan)
-    rsi = (100 - 100 / (1 + rs)).fillna(50)
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_daily_batch(tickers: tuple) -> dict:
+    """Daily data for HTF/Nifty filters — one request, cached 30 min."""
+    return fetch_batch(tickers, "1d", "1y")
 
-    ema20 = close.ewm(span=20, adjust=False).mean()
 
-    ema12 = close.ewm(span=12, adjust=False).mean()
-    ema26 = close.ewm(span=26, adjust=False).mean()
-    macd = ema12 - ema26
-    signal = macd.ewm(span=9, adjust=False).mean()
-
-    # 20-day high from HIGH column (not close)
-    high20 = high.rolling(20).max()
-
-    # ATR(14) for risk capping
-    prev_close = close.shift(1)
-    tr = pd.concat([(high - low), (high - prev_close).abs(),
-                    (low - prev_close).abs()], axis=1).max(axis=1)
-    atr = tr.ewm(alpha=1/14, adjust=False).mean()
-
-    return rsi, ema20, macd, signal, high20, atr
-
-# ==========================================
-# 5. SCAN LOGIC & RISK MANAGEMENT (fixed)
-# ==========================================
-def scan_frame(symbol: str, industry: str, df: pd.DataFrame):
-    rsi, ema20, macd, signal, high20, atr = compute_indicators(df)
-
-    price = float(df["Close"].iloc[-1])
-    last_rsi = float(rsi.iloc[-1])
-    curr_ema20 = float(ema20.iloc[-1])
-    curr_atr = float(atr.iloc[-1])
-
-    ema_trend = price > curr_ema20
-    macd_ok = bool(macd.iloc[-1] > signal.iloc[-1])
-    # breakout vs the PRIOR bar's 20-day high (today's own high can't confirm itself)
-    prior_high20 = float(high20.iloc[-2])
-    breakout = price >= prior_high20 * 0.98
-
-    score = int(sum([last_rsi > 55, ema_trend, macd_ok, breakout]))
-    if score < 2:
+def trend_bullish(df: pd.DataFrame | None):
+    try:
+        return bool(df["Close"].iloc[-1] > ema(df["Close"], 50).iloc[-1])
+    except Exception:
         return None
 
-    setup = {4: "🔥 Aggressive Breakout", 3: "🚀 Trend Rider"}.get(score, "🎯 Early Reversal")
 
-    # Stop: 1% below 20 EMA, but never risk more than 2×ATR (caps runaway risk
-    # when price is stretched far above the EMA)
-    stop = max(curr_ema20 * 0.99, price - 2 * curr_atr)
-    if stop >= price:                          # reversal case: price below EMA
-        stop = price - 1.5 * curr_atr
-    stop = round(stop, 2)
-    risk = price - stop
-    risk_pct = risk / price * 100
+# Renamed/delisted tickers (kept up to date manually)
+REMAP = {
+    "TATAMOTORS": ("TMPV", "Tata Motors demerged Oct 2025 — passenger business is TMPV, commercial is TMCV"),
+    "TATAMOTORS.NS": ("TMPV.NS", "Tata Motors demerged Oct 2025 — passenger business is TMPV, commercial is TMCV"),
+}
 
-    return {
-        "Symbol": symbol.replace(".NS", ""),
-        "Industry": industry,
-        "Setup": setup,
-        "Price": round(price, 2),
-        "Stop Loss": stop,
-        "Target (1:2)": round(price + 2 * risk, 2),
-        "Risk %": round(risk_pct, 2),
-        "RSI": round(last_rsi, 1),
-        "Score": score,
-    }
+def resolve(sym: str) -> tuple[str, str | None]:
+    s = sym.strip().upper()
+    note = None
+    if s in REMAP:
+        s, note = REMAP[s]
+    return (s if "." in s else s + ".NS"), note
 
-# ==========================================
-# 6. MACRO MARKET FILTER (from batch, no extra call)
-# ==========================================
-def macro_banner(nifty_df):
-    if nifty_df is None or nifty_df.empty:
-        st.info("Market trend data currently unavailable.")
-        return
-    close = float(nifty_df["Close"].iloc[-1])
-    ema20 = float(nifty_df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
-    if close > ema20:
-        st.success(f"🟢 **MARKET MODE: BULLISH** — Nifty 50 ({close:,.2f}) above its 20-EMA. "
-                   "Breakout setups have the wind behind them.")
+# ------------------------------------------------------------------ chart ---
+def make_fig(df, candle_mode, mode, extras):
+    if candle_mode == "Heikin-Ashi":
+        ha = heikin_ashi(df)
+        o, h, l, c = ha["Open"], ha["High"], ha["Low"], ha["Close"]
     else:
-        st.warning(f"🔴 **MARKET MODE: CAUTION** — Nifty 50 ({close:,.2f}) below its 20-EMA. "
-                   "Breakouts fail more often here; be selective or hold cash.")
+        o, h, l, c = df["Open"], df["High"], df["Low"], df["Close"]
 
-# ==========================================
-# 7. APP EXECUTION
-# ==========================================
-try:
-    tickers, sym_to_ind = fetch_nifty500_tickers()
-    st.caption(f"Universe loaded: **{len(tickers)}** Nifty 500 symbols "
-               "(list cached 24 h from NSE).")
-except Exception as e:
-    tickers, sym_to_ind = [], {}
-    st.error(f"Failed to fetch the Nifty 500 list from NSE: {e}")
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True,
+                        row_heights=[0.52, 0.13, 0.17, 0.18], vertical_spacing=0.03,
+                        subplot_titles=("", "Volume", "RSI (14)", "MACD (12,26,9)"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["BBup"], line=dict(width=0),
+                             hoverinfo="skip", showlegend=False), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["BBlow"], line=dict(width=0),
+                             fill="tonexty", fillcolor="rgba(53,56,205,0.10)",
+                             hoverinfo="skip", name="Bollinger 20,2"), row=1, col=1)
+    fig.add_trace(go.Candlestick(x=df.index, open=o, high=h, low=l, close=c,
+                                 name="Price", increasing_line_color=BULL,
+                                 decreasing_line_color=BEAR,
+                                 increasing_fillcolor=BULL,
+                                 decreasing_fillcolor=BEAR), row=1, col=1)
+    for col, color, nm in [("EMA20", INDIGO, "EMA 20"), ("EMA50", AMBER, "EMA 50"),
+                           ("EMA200", "#8A94A6", "EMA 200")]:
+        fig.add_trace(go.Scatter(x=df.index, y=df[col],
+                                 line=dict(color=color, width=1.4), name=nm),
+                      row=1, col=1)
+    if mode == "intraday":
+        if "VWAP" in df:
+            fig.add_trace(go.Scatter(x=df.index, y=df["VWAP"], name="VWAP",
+                                     line=dict(color="#0F766E", width=1.8, dash="dot")),
+                          row=1, col=1)
+        if "ST" in df:
+            fig.add_trace(go.Scatter(x=df.index, y=df["ST"].where(df["STdir"] == 1),
+                                     line=dict(color=BULL, width=1.6), name="Supertrend"),
+                          row=1, col=1)
+            fig.add_trace(go.Scatter(x=df.index, y=df["ST"].where(df["STdir"] == -1),
+                                     line=dict(color=BEAR, width=1.6), showlegend=False),
+                          row=1, col=1)
+        if extras and extras.get("pivots"):
+            for k, val in extras["pivots"].items():
+                clr = BULL if k.startswith("S") else BEAR if k.startswith("R") else MUTED
+                fig.add_hline(y=val, line=dict(color=clr, width=1, dash="dash"),
+                              annotation_text=k, annotation_font_size=10,
+                              annotation_font_color=clr, row=1, col=1)
+        fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]),
+                                      dict(bounds=[15.5, 9.25], pattern="hour")])
+    vol_colors = [BULL if df["Close"].iloc[i] >= df["Open"].iloc[i] else BEAR
+                  for i in range(len(df))]
+    fig.add_trace(go.Bar(x=df.index, y=df["Volume"], marker_color=vol_colors,
+                         opacity=0.5, name="Volume"), row=2, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["RSI"], name="RSI",
+                             line=dict(color=INDIGO, width=1.3)), row=3, col=1)
+    fig.add_hline(y=70, line=dict(color=BEAR, width=1, dash="dot"), row=3, col=1)
+    fig.add_hline(y=30, line=dict(color=BULL, width=1, dash="dot"), row=3, col=1)
+    fig.add_trace(go.Bar(x=df.index, y=df["MACDhist"], opacity=0.5, name="Hist",
+                         marker_color=[BULL if v >= 0 else BEAR for v in df["MACDhist"]]),
+                  row=4, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["MACD"], name="MACD",
+                             line=dict(color=INDIGO, width=1.2)), row=4, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=df["MACDsig"], name="Signal",
+                             line=dict(color=AMBER, width=1.2)), row=4, col=1)
+    fig.update_layout(template="plotly_white", height=740,
+                      margin=dict(l=10, r=10, t=24, b=10),
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#FFFFFF",
+                      font=dict(color=INK, size=12),
+                      xaxis_rangeslider_visible=False,
+                      legend=dict(orientation="h", y=1.05, x=0, font=dict(size=11)),
+                      hovermode="x unified", dragmode="pan")
+    fig.update_xaxes(showgrid=True, gridcolor=GRID, zeroline=False)
+    fig.update_yaxes(showgrid=True, gridcolor=GRID, zeroline=False)
+    return fig
 
-if st.button("🚀 LAUNCH NIFTY 500 SCAN", use_container_width=True, type="primary") and tickers:
+# ---------------------------------------------------------------- sidebar ---
+with st.sidebar:
+    st.title("📈 Scan settings")
+    symbols_txt = st.text_area("Watchlist (one symbol per line)",
+                               "RELIANCE\nTCS\nHDFCBANK\nINFY\nTMPV\nICICIBANK",
+                               height=170)
+    tf_label = st.selectbox("Timeframe", list(TIMEFRAMES.keys()))
+    candle_mode = st.radio("Candles", ["Standard", "Heikin-Ashi"], horizontal=True)
+    capital = st.number_input("Capital (₹)", 10000, 100000000, 100000, step=10000)
+    risk_pct = st.number_input("Risk per trade (%)", 0.25, 5.0, 1.0, step=0.25)
+    run = st.button("Scan watchlist", type="primary", use_container_width=True)
+    st.caption("NSE symbols — '.NS' added automatically. "
+               "Educational analysis, not investment advice.")
 
-    with st.spinner(f"Downloading {len(tickers)} stocks in "
-                    f"{-(-len(tickers)//CHUNK)} batched requests… (~1–2 min, cached 15 min)"):
-        frames, failed = fetch_universe(tuple(tickers + ["^NSEI"]))
-    nifty_df = frames.pop("^NSEI", None)
+interval, period, mode = TIMEFRAMES[tf_label]
+# one symbol per line (commas also tolerated), de-duplicated, max 12
+_raw = symbols_txt.replace(",", "\n").splitlines()
+symbols, _seen = [], set()
+for x in _raw:
+    x = x.strip().upper()
+    if x and x not in _seen:
+        _seen.add(x); symbols.append(x)
+symbols = symbols[:12]
 
-    # ---- Visible data health (no silent losses) ----
-    ok, bad = len(frames), len([f for f in failed if f != "^NSEI"])
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Stocks downloaded", ok)
-    c2.metric("Failed / missing", bad)
-    c3.metric("Coverage", f"{ok / max(len(tickers),1) * 100:.0f}%")
-    if bad:
-        with st.expander(f"⚠️ {bad} symbols had no data (rate-limited, renamed, or delisted)"):
-            st.write(", ".join(s.replace(".NS", "") for s in failed if s != "^NSEI"))
-        if bad > len(tickers) * 0.2:
-            st.warning("More than 20% of the universe failed — results are NOT a full market "
-                       "scan. Wait a few minutes and re-run before trusting the signal list.")
+# ------------------------------------------------------------------- scan ---
+if run or "results" not in st.session_state or \
+        st.session_state.get("scan_key") != (symbols_txt, tf_label, capital, risk_pct):
+    results, errors = {}, []
+    resolved, notes = [], []
+    for sym in symbols:
+        t, note = resolve(sym)
+        if note:
+            errors.append(f"{sym} → {t}: {note}")
+        resolved.append(t)
 
-    st.subheader("🌐 Macro Market Trend (Nifty 50)")
-    macro_banner(nifty_df)
-    st.markdown("---")
-
-    # ---- Scan ----
-    results = []
-    prog = st.progress(0.0, text="Analysing…")
-    items = list(frames.items())
-    for i, (sym, df) in enumerate(items):
+    with st.spinner("Fetching data (single batched request)…"):
+        # one daily batch: all tickers + Nifty (covers HTF filter + market filter)
+        daily = {}
         try:
-            row = scan_frame(sym, sym_to_ind.get(sym, "—"), df)
-            if row:
-                results.append(row)
-        except Exception:
-            pass
-        if i % 25 == 0 or i == len(items) - 1:
-            prog.progress((i + 1) / len(items), text=f"Analysing… {i+1}/{len(items)}")
+            daily = fetch_daily_batch(tuple(sorted(set(resolved + ["^NSEI"]))))
+        except Exception as e:
+            errors.append(f"Daily data: {e}")
+        mkt = trend_bullish(daily.get("^NSEI"))
+
+        # intraday needs a second batch at the chosen interval; swing reuses daily
+        if mode == "intraday":
+            try:
+                frames = fetch_batch(tuple(sorted(set(resolved))), interval, period)
+            except Exception as e:
+                frames = {}
+                errors.append(f"Intraday data: {e}")
+        else:
+            frames = daily
+
+    prog = st.progress(0.0, text="Analysing…")
+    for i, t in enumerate(resolved):
+        try:
+            df = frames.get(t)
+            if df is None or len(df) < 60:
+                raise ValueError("no data / not enough bars (rate-limited or bad symbol)")
+            htf = trend_bullish(daily.get(t)) if mode == "intraday" else None
+            r = analyse_v2(df, mode=mode, htf_bullish=htf, market_bullish=mkt,
+                           capital=capital, risk_pct=risk_pct)
+            r["prev_close"] = float(df["Close"].iloc[-2])
+            results[t] = r
+        except Exception as e:
+            errors.append(f"{t}: {e}")
+        prog.progress((i + 1) / max(len(resolved), 1),
+                      text=f"Analysing {t} ({i+1}/{len(resolved)})")
     prog.empty()
+    st.session_state.update(results=results, errors=errors, market=mkt,
+                            scan_key=(symbols_txt, tf_label, capital, risk_pct))
 
-    if not results:
-        st.warning("No stocks met the criteria today — that itself is information: "
-                   "a thin signal list usually means a weak or choppy market.")
-    else:
-        df_res = pd.DataFrame(results).sort_values(["Score", "RSI"],
-                                                   ascending=[False, False])
-        st.session_state["scan_results"] = df_res
-        st.session_state["scan_frames"] = frames
+results = st.session_state.get("results", {})
+errors = st.session_state.get("errors", [])
+mkt = st.session_state.get("market")
 
-# ---- Render results (persists across chart-selector reruns) ----
-if "scan_results" in st.session_state:
-    df_res = st.session_state["scan_results"]
-    frames = st.session_state["scan_frames"]
+# ----------------------------------------------------------------- header ---
+st.title("Indian Stock Analyzer")
+st.caption(f"{tf_label} · {candle_mode} candles · "
+           "Educational technical analysis — not investment advice.")
+if mkt is True:
+    st.success("Nifty 50 filter: **bullish** — index above its daily 50 EMA.", icon="🟢")
+elif mkt is False:
+    st.error("Nifty 50 filter: **bearish** — index below its daily 50 EMA. "
+             "Be selective with longs.", icon="🔴")
+for e in errors:
+    st.warning(e if "\u2192" in e or "→" in e else f"Skipped {e}")
 
-    st.subheader("🏆 Trading Opportunities")
-    t1, t2, t3, t4 = st.tabs(["All Signals", "🔥 Breakouts (4)", "🚀 Trend Riders (3)",
-                              "🎯 Early Reversals (2)"])
-    with t1: st.dataframe(df_res, use_container_width=True, hide_index=True)
-    with t2: st.dataframe(df_res[df_res["Score"] == 4], use_container_width=True, hide_index=True)
-    with t3: st.dataframe(df_res[df_res["Score"] == 3], use_container_width=True, hide_index=True)
-    with t4: st.dataframe(df_res[df_res["Score"] == 2], use_container_width=True, hide_index=True)
+if not results:
+    st.info("Enter a watchlist in the sidebar and press **Scan watchlist**.")
+    st.stop()
 
-    st.download_button("📦 Download CSV Report",
-                       df_res.to_csv(index=False).encode("utf-8"),
-                       "Nifty500_Signals.csv", "text/csv")
-    st.markdown("---")
+# --------------------------------------------------------------- screener ---
+rows = []
+for t, r in sorted(results.items(), key=lambda kv: kv[1]["score"], reverse=True):
+    chg = (r["price"] - r["prev_close"]) / r["prev_close"] * 100
+    rows.append({"Symbol": t, "Price ₹": r["price"], "Change %": round(chg, 2),
+                 "Verdict": r["verdict"], "Score": r["score"], "RSI": r["rsi"]})
+tbl = pd.DataFrame(rows)
 
-    # ==========================================
-    # 8. CHART VIEWER — reuses batch data, zero extra calls
-    # ==========================================
-    st.subheader("🔍 Chart Viewer")
-    st.caption("Uses already-downloaded data — no extra Yahoo requests.")
-    sel = st.selectbox("Select symbol:", df_res["Symbol"].tolist())
+def _style(row):
+    c = VCOL[{"ENTER": "enter", "WAIT": "wait", "AVOID": "avoid"}[row["Verdict"]]]
+    return [f"color:{c}; font-weight:700" if col == "Verdict" else "" for col in row.index]
 
-    if sel:
-        cdf = frames.get(sel + ".NS")
-        if cdf is not None:
-            row = df_res[df_res["Symbol"] == sel].iloc[0]
-            cdf = cdf.copy()
-            cdf["EMA20"] = cdf["Close"].ewm(span=20, adjust=False).mean()
-            prior_h20 = float(cdf["High"].rolling(20).max().iloc[-2])
+st.subheader("Watchlist scan")
+st.dataframe(tbl.style.apply(_style, axis=1)
+             .format({"Price ₹": "{:.2f}", "Change %": "{:+.2f}", "Score": "{:+d}"}),
+             use_container_width=True, hide_index=True)
 
-            fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
-                                row_heights=[0.78, 0.22], vertical_spacing=0.04)
-            fig.add_trace(go.Candlestick(
-                x=cdf.index, open=cdf["Open"], high=cdf["High"],
-                low=cdf["Low"], close=cdf["Close"], name="Price",
-                increasing_line_color="#26a69a", decreasing_line_color="#ef5350",
-                increasing_fillcolor="#26a69a", decreasing_fillcolor="#ef5350"),
-                row=1, col=1)
-            fig.add_trace(go.Scatter(x=cdf.index, y=cdf["EMA20"], name="20 EMA",
-                                     line=dict(color="#ff9800", width=2)), row=1, col=1)
-            for y, nm, clr in [(prior_h20, "20D high (breakout)", "#2962ff"),
-                               (row["Stop Loss"], "Stop", "#ef5350"),
-                               (row["Target (1:2)"], "Target 1:2", "#26a69a")]:
-                fig.add_hline(y=y, line=dict(color=clr, width=1, dash="dash"),
-                              annotation_text=nm, annotation_font_color=clr,
-                              annotation_font_size=10, row=1, col=1)
-            vol_c = ["#26a69a" if cdf["Close"].iloc[i] >= cdf["Open"].iloc[i]
-                     else "#ef5350" for i in range(len(cdf))]
-            fig.add_trace(go.Bar(x=cdf.index, y=cdf["Volume"], name="Volume",
-                                 marker_color=vol_c, opacity=0.6), row=2, col=1)
-            fig.update_layout(
-                title=f"{sel} — {row['Setup']}  ·  Risk {row['Risk %']:.1f}%",
-                height=620, template="plotly_dark",
-                paper_bgcolor="#131722", plot_bgcolor="#131722",
-                xaxis_rangeslider_visible=False,
-                legend=dict(orientation="h", y=1.04, x=0),
-                margin=dict(l=20, r=20, t=60, b=20))
-            st.plotly_chart(fig, use_container_width=True)
+# ----------------------------------------------------------------- detail ---
+sel = st.selectbox("Open detail view", list(tbl["Symbol"]))
+r = results[sel]
+p, v = r["plan"], r["vclass"]
 
-st.caption("Educational analysis — not investment advice. "
-           "Always verify signals against broader market context and manage risk.")
+left, right = st.columns([1, 2], gap="large")
+with left:
+    st.markdown(f'<span class="badge" style="background:{VCOL[v]}">● {r["verdict"]}</span>',
+                unsafe_allow_html=True)
+    st.markdown(f"**{r['headline']}**")
+    st.progress(int((r["score"] + 100) / 2),
+                text=f"Net score {r['score']:+d}  ·  bull {r['bull']:.1f} / bear {r['bear']:.1f}")
+
+    st.markdown("##### Trade plan (if entering)")
+    for label, val, cls in [("Entry (last close)", p["entry"], ""),
+                            ("Stop-loss", p["stop"], BEAR),
+                            ("Target 1 · 1:2 R", p["target1"], BULL),
+                            ("Target 2 · 1:3 R", p["target2"], BULL),
+                            ("Risk / share", p["risk_per_share"], ""),
+                            ("ATR (14)", p["atr"], "")]:
+        color = f"color:{cls}" if cls else ""
+        st.markdown(f'<div class="kv"><span>{label}</span>'
+                    f'<b style="{color}">₹{val:.2f}</b></div>', unsafe_allow_html=True)
+
+    st.markdown(f"##### Position size (₹{capital:,.0f} · {risk_pct}% risk)")
+    st.markdown(f'<div class="kv"><span>Max risk</span><b>₹{p["risk_amount"]:,.0f}</b></div>'
+                f'<div class="kv"><span>Quantity</span><b>{p["qty"]} shares</b></div>'
+                f'<div class="kv"><span>Capital deployed</span><b>₹{p["deploy"]:,.0f}</b></div>',
+                unsafe_allow_html=True)
+
+    piv = (r.get("extras") or {}).get("pivots")
+    if piv:
+        st.markdown("##### Daily pivots")
+        st.markdown("".join(f'<div class="kv"><span>{k}</span><b>₹{val:.2f}</b></div>'
+                            for k, val in piv.items()), unsafe_allow_html=True)
+
+    st.markdown("##### Signal checklist")
+    dot = {"bull": BULL, "bear": BEAR, "neutral": MUTED}
+    tag = {"bull": "Bullish", "bear": "Bearish", "neutral": "Neutral"}
+    for c in r["checks"]:
+        st.markdown(
+            f'<div class="check"><span class="dot" style="background:{dot[c["state"]]}"></span>'
+            f'<div style="flex:1"><span class="clabel">{c["label"]}</span>'
+            f'<span class="ctag" style="color:{dot[c["state"]]}">{tag[c["state"]]}</span>'
+            f'<div class="cnote">{c["note"]}</div></div></div>',
+            unsafe_allow_html=True)
+
+with right:
+    st.plotly_chart(make_fig(r["df"], candle_mode, r.get("mode", "swing"),
+                             r.get("extras")),
+                    use_container_width=True,
+                    config={"scrollZoom": True, "displaylogo": False})
+    st.markdown('<p class="note"><b>Reading it like a pro:</b> Standard candles for exact '
+                'patterns and entries; Heikin-Ashi to hold the trend. Intraday mode adds '
+                '<b>VWAP</b> (institutional fair-value line — longs are higher-probability '
+                'above it), <b>Supertrend</b> (trailing stop) and <b>floor pivots</b> '
+                '(S1/S2 supports, R1/R2 targets).</p>', unsafe_allow_html=True)
