@@ -154,9 +154,9 @@ def make_fig(df, candle_mode, mode, extras):
 # ---------------------------------------------------------------- sidebar ---
 with st.sidebar:
     st.title("📈 Scan settings")
-    symbols_txt = st.text_area("Watchlist (comma-separated)",
-                               "RELIANCE, TCS, HDFCBANK, INFY, TATAMOTORS, ICICIBANK",
-                               height=80)
+    symbols_txt = st.text_area("Watchlist (one symbol per line)",
+                               "RELIANCE\nTCS\nHDFCBANK\nINFY\nTATAMOTORS\nICICIBANK",
+                               height=170)
     tf_label = st.selectbox("Timeframe", list(TIMEFRAMES.keys()))
     candle_mode = st.radio("Candles", ["Standard", "Heikin-Ashi"], horizontal=True)
     capital = st.number_input("Capital (₹)", 10000, 100000000, 100000, step=10000)
@@ -166,7 +166,14 @@ with st.sidebar:
                "Educational analysis, not investment advice.")
 
 interval, period, mode = TIMEFRAMES[tf_label]
-symbols = [s for s in (x.strip() for x in symbols_txt.split(",")) if s][:12]
+# one symbol per line (commas also tolerated), de-duplicated, max 12
+_raw = symbols_txt.replace(",", "\n").splitlines()
+symbols, _seen = [], set()
+for x in _raw:
+    x = x.strip().upper()
+    if x and x not in _seen:
+        _seen.add(x); symbols.append(x)
+symbols = symbols[:12]
 
 # ------------------------------------------------------------------- scan ---
 if run or "results" not in st.session_state or \
