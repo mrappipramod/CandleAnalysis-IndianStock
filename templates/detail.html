@@ -1,0 +1,129 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ t }} · ProTrader</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.27.0/plotly.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f7f9fc;font-family:'IBM Plex Sans',sans-serif;color:#1c2733;padding:28px 4vw 60px}
+h1{font-family:'Fraunces',serif;font-size:24px;margin:0}
+.sub{color:#5c6b7a;font-size:13px;margin:4px 0 20px}
+a{color:#2f4f9e}
+.grid{display:grid;grid-template-columns:360px 1fr;gap:20px}
+@media(max-width:980px){.grid{grid-template-columns:1fr}}
+.card{background:#fff;border:1px solid #e3e9f0;border-radius:14px;padding:20px;margin-bottom:16px}
+.verdict{font-family:'Fraunces',serif;font-size:22px;padding:14px;border-radius:12px;text-align:center}
+.enter{background:#e8f6f0;color:#0e8a5f}.stalk{background:#eaf0fb;color:#2f4f9e}
+.wait{background:#fdf4e3;color:#b07a12}.avoid{background:#fbecee;color:#c23b4b}
+.headline{font-size:13.5px;color:#3a4856;line-height:1.55;margin:12px 0 0}
+.sec{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#5c6b7a;margin:0 0 10px}
+.step{display:flex;gap:12px;padding:10px 0;border-bottom:1px dashed #e3e9f0;font-size:13px;line-height:1.5}
+.step:last-child{border:0}
+.dot{width:22px;height:22px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff}
+.ok{background:#0e8a5f}.no{background:#c23b4b}.na{background:#9aa7b4}
+.kv{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px dashed #e3e9f0;font-size:13.5px}
+.kv b{font-family:'IBM Plex Mono',monospace}
+.bt{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.bt div{background:#f7f9fc;border:1px solid #e3e9f0;border-radius:10px;padding:10px;text-align:center}
+.bt b{display:block;font-family:'IBM Plex Mono',monospace;font-size:17px}
+.bt small{color:#5c6b7a;font-size:11px}
+.note{font-size:12px;color:#5c6b7a;line-height:1.55;margin-top:12px}
+.chartcard{background:#fff;border:1px solid #e3e9f0;border-radius:14px;padding:8px 8px 0;margin-bottom:16px}
+</style></head><body>
+<h1>{{ t }} <span style="font-family:'IBM Plex Mono',monospace;font-size:18px;color:#2f4f9e">₹{{ r.price }}</span></h1>
+<p class="sub"><a href="/">← dashboard</a> · {% if inwl %}<span style="color:#5c6b7a">in watchlist</span>{% else %}<a href="/wl/add?symbol={{ sym }}">+ add to watchlist</a>{% endif %} · daily timeframe · ATR ₹{{ r.atr }} · RSI {{ r.rsi }}</p>
+
+<div class="grid">
+<div>
+  <div class="card">
+    <div class="verdict {{ r.vclass }}">{{ r.verdict }}</div>
+    <p class="headline">{{ r.headline }}</p>
+  </div>
+
+  <div class="card">
+    <p class="sec">The professional checklist</p>
+    {% for s in r.steps %}
+    <div class="step">
+      <div class="dot {{ 'ok' if s.ok else ('na' if s.ok is none else 'no') }}">{{ '✓' if s.ok else ('?' if s.ok is none else '✗') }}</div>
+      <div><b>{{ s.n }}. {{ s.name }}</b><br>{{ s.note }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="card">
+    <p class="sec">Trade plan — {{ r.plan.setup }}</p>
+    <div class="kv"><span>Entry (trigger)</span><b>₹{{ r.plan.entry }}</b></div>
+    <div class="kv"><span>Stop (structure)</span><b style="color:#c23b4b">₹{{ r.plan.stop }}</b></div>
+    <div class="kv"><span>Risk / share</span><b>₹{{ r.plan.risk_per_share }} ({{ r.plan.risk_pct_of_price }}%)</b></div>
+    <div class="kv"><span>Target 1 (2R)</span><b style="color:#0e8a5f">₹{{ r.plan.t1 }}</b></div>
+    <div class="kv"><span>Target 2 (3R)</span><b style="color:#0e8a5f">₹{{ r.plan.t2 }}</b></div>
+    <div class="kv"><span>Position size</span><b>{{ r.plan.qty }} sh · ₹{{ r.plan.deploy }}</b></div>
+    <div class="kv"><span>₹ at risk</span><b>₹{{ r.plan.risk_amount }}</b></div>
+    <p class="note"><b>Management:</b> {{ r.plan.trail }}</p>
+    <form action="/pos/open" method="post" style="margin-top:10px">
+      <input type="hidden" name="symbol" value="{{ sym }}">
+      <input type="hidden" name="qty" value="{{ r.plan.qty }}">
+      <input type="hidden" name="entry" value="{{ r.plan.entry }}">
+      <input type="hidden" name="stop" value="{{ r.plan.stop }}">
+      <input type="hidden" name="target" value="{{ r.plan.t1 }}">
+      <input type="hidden" name="setup" value="{{ r.plan.setup }}">
+      <button style="width:100%;padding:11px;background:#2f4f9e;color:#fff;border:0;border-radius:10px;font:600 14px 'IBM Plex Sans';cursor:pointer">Log this trade to portfolio ({{ r.plan.qty }} sh @ ₹{{ r.plan.entry }})</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <p class="sec">Evidence — this setup on this stock (2y)</p>
+    {% if r.backtest.trades %}
+    <div class="bt">
+      <div><b>{{ r.backtest.trades }}</b><small>triggered trades</small></div>
+      <div><b>{{ r.backtest.win_rate }}%</b><small>hit 2R first</small></div>
+      <div><b>{{ r.backtest.expectancy_r }}R</b><small>expectancy / trade</small></div>
+    </div>
+    <p class="note">Replayed bar-by-bar: same setup, same trigger, 2R target vs structural stop within {{ r.backtest.lookahead }} bars. Expectancy above 0R means the edge was real on this stock's own history.</p>
+    {% else %}
+    <p class="note">This exact setup + trigger did not fire on this stock in the last 2 years — no evidence either way.</p>
+    {% endif %}
+    <p class="note">Educational tool, not SEBI-registered advice. Pair with your fundamental checks before deploying capital.</p>
+  </div>
+</div>
+
+<div>
+  <div class="chartcard"><div id="p" style="height:520px"></div></div>
+  <div class="chartcard"><div id="v" style="height:150px"></div></div>
+  <div class="chartcard"><div id="rsi" style="height:170px"></div></div>
+</div>
+</div>
+
+<script>
+const C = {{ chart|safe }};
+const plan = {entry: {{ r.plan.entry }}, stop: {{ r.plan.stop }}, t1: {{ r.plan.t1 }}, t2: {{ r.plan.t2 }}};
+const base = {paper_bgcolor:'#fff',plot_bgcolor:'#fff',font:{family:'IBM Plex Sans',size:11,color:'#1c2733'},
+  margin:{l:55,r:15,t:30,b:30},xaxis:{gridcolor:'#eef2f6'},yaxis:{gridcolor:'#eef2f6'}};
+const hl=(y,c,t)=>({type:'line',x0:C.date[0],x1:C.date.at(-1),y0:y,y1:y,line:{color:c,width:1.2,dash:'dot'},
+  label:{text:t,textposition:'end',font:{size:10,color:c}}});
+
+Plotly.newPlot('p',[
+ {x:C.date,open:C.open,high:C.high,low:C.low,close:C.close,type:'candlestick',name:'{{ t }}',
+  increasing:{line:{color:'#0e8a5f'}},decreasing:{line:{color:'#c23b4b'}}},
+ {x:C.date,y:C.ema20,name:'EMA 20',line:{color:'#2f4f9e',width:1.3}},
+ {x:C.date,y:C.ema50,name:'EMA 50',line:{color:'#b07a12',width:1.3}},
+ {x:C.date,y:C.ema200,name:'EMA 200',line:{color:'#7a3fa8',width:1.5}},
+ {x:C.pl.map(p=>p[0]),y:C.pl.map(p=>p[1]),mode:'markers',name:'Swing lows',
+  marker:{symbol:'triangle-up',size:10,color:'#0e8a5f'}},
+ {x:C.ph.map(p=>p[0]),y:C.ph.map(p=>p[1]),mode:'markers',name:'Swing highs (resistance)',
+  marker:{symbol:'triangle-down',size:10,color:'#c23b4b'}},
+],{...base,title:{text:'Structure + trade levels',font:{size:14}},
+  xaxis:{rangeslider:{visible:false},gridcolor:'#eef2f6'},legend:{orientation:'h',y:1.07},
+  shapes:[hl(plan.entry,'#2f4f9e','Entry '+plan.entry),hl(plan.stop,'#c23b4b','Stop '+plan.stop),
+          hl(plan.t1,'#0e8a5f','2R '+plan.t1),hl(plan.t2,'#0e8a5f','3R '+plan.t2)]},
+ {responsive:true,displayModeBar:false});
+
+Plotly.newPlot('v',[{x:C.date,y:C.volume,type:'bar',name:'Volume',
+  marker:{color:C.close.map((c,i)=>i&&c>=C.close[i-1]?'#9fd8c3':'#efb5bd')}}],
+ {...base,title:{text:'Volume — breakouts need above-average bars',font:{size:12}}},
+ {responsive:true,displayModeBar:false});
+
+Plotly.newPlot('rsi',[{x:C.date,y:C.rsi,name:'RSI 14',line:{color:'#2f4f9e',width:1.4}}],
+ {...base,title:{text:'RSI (14) — pullback buys live in the 35–58 zone',font:{size:12}},
+  yaxis:{range:[0,100],gridcolor:'#eef2f6'},shapes:[hl(70,'#c23b4b',''),hl(30,'#0e8a5f','')]},
+ {responsive:true,displayModeBar:false});
+</script>
+</body></html>

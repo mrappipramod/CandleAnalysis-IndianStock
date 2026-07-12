@@ -1,0 +1,55 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scan · ProTrader</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f7f9fc;font-family:'IBM Plex Sans',sans-serif;color:#1c2733;padding:30px 4vw}
+h1{font-family:'Fraunces',serif;font-size:24px;margin:0 0 4px}h1 span{color:#2f4f9e}
+.sub{color:#5c6b7a;font-size:13px;margin-bottom:20px}
+a{color:#2f4f9e}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e3e9f0;border-radius:14px;overflow:hidden}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#5c6b7a;text-align:left;padding:12px 14px;border-bottom:1px solid #e3e9f0;background:#fbfcfe}
+td{padding:13px 14px;border-bottom:1px solid #eef2f6;font-size:14px}
+tr:last-child td{border:0}
+tr:hover td{background:#f4f7fb}
+.mono{font-family:'IBM Plex Mono',monospace}
+.badge{display:inline-block;padding:5px 12px;border-radius:99px;font-size:12px;font-weight:600}
+.enter{background:#e8f6f0;color:#0e8a5f}.stalk{background:#eaf0fb;color:#2f4f9e}
+.wait{background:#fdf4e3;color:#b07a12}.avoid{background:#fbecee;color:#c23b4b}
+.up{color:#0e8a5f}.dn{color:#c23b4b}
+.err{background:#fbecee;color:#c23b4b;padding:10px 14px;border-radius:10px;font-size:13px;margin-bottom:14px}
+</style></head><body>
+<h1>Pro<span>Trader</span> scan</h1>
+{% if fno_note %}<p class="sub" style="font-weight:600;color:#1c2733">{{ fno_note }}</p>{% endif %}
+<p class="sub"><a href="/">← dashboard</a>
+<span style="margin-left:12px">
+<a class="fchip" data-f="all" style="color:#2f4f9e;font-weight:600;cursor:pointer">All</a> ·
+<a class="fchip" data-f="enter" style="cursor:pointer">Buy</a> ·
+<a class="fchip" data-f="stalk" style="cursor:pointer">Buy-stop</a> ·
+<a class="fchip" data-f="wait" style="cursor:pointer">Wait</a> ·
+<a class="fchip" data-f="avoid" style="cursor:pointer">Avoid</a></span> · Sorted by actionability: buy signals first, then setups waiting for their trigger. "Win %" = historical 2R-before-stop rate for this exact setup on this stock.</p>
+{% for e in errors %}<div class="err">{{ e }}</div>{% endfor %}
+<table>
+<tr><th>Symbol</th><th>Price</th><th>Day %</th><th>Verdict</th><th>Setup</th><th>RSI</th><th>Win %</th><th></th><th></th></tr>
+{% for r in rows %}
+<tr data-vclass="{{ r.vclass }}">
+<td><b>{{ r.sym }}</b></td>
+<td class="mono">₹{{ r.price }}</td>
+<td class="mono {{ 'up' if r.chg>=0 else 'dn' }}">{{ r.chg }}%</td>
+<td><span class="badge {{ r.vclass }}">{{ r.verdict }}</span></td>
+<td>{{ r.setup }}</td>
+<td class="mono">{{ r.rsi }}</td>
+<td class="mono">{{ r.wr }}</td>
+<td><a href="/detail?symbol={{ r.sym }}&capital={{ capital }}&risk={{ risk }}">full analysis →</a></td>
+<td>{% if r.inwl %}<span style="color:#5c6b7a;font-size:12px">in watchlist</span>{% else %}<a href="/wl/add?symbol={{ r.sym }}">+ watchlist</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+<script>
+document.querySelectorAll('.fchip').forEach(ch=>ch.onclick=()=>{
+  document.querySelectorAll('.fchip').forEach(c=>c.style.fontWeight='400');
+  ch.style.fontWeight='600';
+  const f=ch.dataset.f;
+  document.querySelectorAll('tr[data-vclass]').forEach(tr=>
+    tr.style.display=(f==='all'||tr.dataset.vclass===f)?'':'none');
+});
+</script></body></html>

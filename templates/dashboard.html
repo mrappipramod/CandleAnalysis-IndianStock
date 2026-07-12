@@ -1,0 +1,233 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ProTrader · Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f7f9fc;font-family:'IBM Plex Sans',sans-serif;color:#1c2733;padding:26px 4vw 60px}
+h1{font-family:'Fraunces',serif;font-size:24px;margin:0}h1 span{color:#2f4f9e}
+h2{font-family:'Fraunces',serif;font-size:16px;margin:0 0 12px}
+a{color:#2f4f9e;text-decoration:none}a:hover{text-decoration:underline}
+.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:18px}
+.regime{padding:8px 16px;border-radius:99px;font-size:13px;font-weight:600}
+.rok{background:#e8f6f0;color:#0e8a5f}.rbad{background:#fbecee;color:#c23b4b}
+.card{background:#fff;border:1px solid #e3e9f0;border-radius:14px;padding:18px;margin-bottom:18px}
+table{width:100%;border-collapse:collapse}
+th{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:#5c6b7a;text-align:left;padding:8px 10px;border-bottom:1px solid #e3e9f0}
+td{padding:10px;border-bottom:1px solid #eef2f6;font-size:13.5px;vertical-align:middle}
+tr:last-child td{border:0}
+.mono{font-family:'IBM Plex Mono',monospace}
+.badge{display:inline-block;padding:4px 10px;border-radius:99px;font-size:11.5px;font-weight:600}
+.enter{background:#e8f6f0;color:#0e8a5f}.stalk{background:#eaf0fb;color:#2f4f9e}
+.wait{background:#fdf4e3;color:#b07a12}.avoid{background:#fbecee;color:#c23b4b}
+.up{color:#0e8a5f}.dn{color:#c23b4b}
+.alert{background:#fdf4e3;border:1px solid #f0dcae;color:#7a5a10;padding:10px 14px;border-radius:10px;font-size:13px;margin-bottom:8px}
+.alert.stop{background:#fbecee;border-color:#efc4ca;color:#c23b4b}
+.grid{display:grid;grid-template-columns:2fr 1fr;gap:18px}
+@media(max-width:980px){.grid{grid-template-columns:1fr}}
+input,select{padding:8px 10px;border:1px solid #d8dee8;border-radius:8px;font:inherit;font-size:13px}
+button{padding:8px 14px;background:#2f4f9e;color:#fff;border:0;border-radius:8px;font:600 13px 'IBM Plex Sans';cursor:pointer}
+button.ghost{background:#fff;color:#c23b4b;border:1px solid #efc4ca}
+form.inline{display:inline-flex;gap:6px;align-items:center}
+.chip{display:inline-block;padding:5px 12px;border:1px solid #e3e9f0;border-radius:99px;background:#fff;font-size:12px;margin:0 6px 6px 0}
+.kpi{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+.kpi div{background:#f7f9fc;border:1px solid #e3e9f0;border-radius:10px;padding:10px;text-align:center}
+.kpi b{display:block;font-family:'IBM Plex Mono',monospace;font-size:16px}
+.kpi small{color:#5c6b7a;font-size:10.5px}
+.muted{color:#5c6b7a;font-size:12.5px}
+</style></head><body>
+
+<div class="top">
+  <div><h1>Pro<span>Trader</span> dashboard</h1><span class="muted">Data: {{ data_source }}</span></div>
+  {% if regime %}
+  <span class="regime {{ 'rok' if regime.ok else 'rbad' }}">
+    Nifty {{ regime.level }} — regime {{ 'BULLISH: longs allowed' if regime.ok else 'BEARISH: reduce size / stand aside' }}
+  </span>
+  {% endif %}
+</div>
+
+<div class="card" style="padding:14px 18px">
+  <div style="display:flex;gap:12px;flex-wrap:wrap">
+  {% for i in indexes %}
+    <div style="flex:1;min-width:170px;background:#f7f9fc;border:1px solid #e3e9f0;border-radius:10px;padding:10px 12px">
+      <div style="font-size:11px;color:#5c6b7a;font-weight:600">{{ i.name }}</div>
+      <div class="mono" style="font-size:16px">{{ i.price }}
+        <span class="{{ 'up' if i.chg>=0 else 'dn' }}" style="font-size:12px">{{ i.chg }}%</span></div>
+      <span class="badge {{ i.tclass }}" style="margin-top:4px">{{ i.trend }}</span>
+      <div class="muted" style="margin-top:4px;font-size:11px">RSI {{ i.rsi }} · 1m {{ i.r1m }}% · 3m {{ i.r3m }}%</div>
+    </div>
+  {% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <form action="/scan" method="get" class="inline" style="flex-wrap:wrap;width:100%">
+    <input name="symbols" placeholder="Scan symbols… e.g. {{ default_wl }}" style="flex:1;min-width:260px" required>
+    <input name="capital" value="{{ capital|int }}" style="width:110px" title="Capital ₹">
+    <input name="risk" value="{{ risk }}" style="width:70px" title="Risk %">
+    <button>Scan</button>
+    <a href="/fno?capital={{ capital|int }}&risk={{ risk }}"><button type="button" style="background:#0e8a5f">Scan F&O universe</button></a>
+  </form>
+  {% if recent %}
+  <div style="margin-top:10px">
+    <span class="muted">Recent: </span>
+    {% for s in recent %}<a class="chip" href="/detail?symbol={{ s }}&capital={{ capital|int }}&risk={{ risk }}">{{ s }}</a>{% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+{% for a in alerts %}
+<div class="alert {{ 'stop' if 'STOP' in a }}">⚠ {{ a }}</div>
+{% endfor %}
+
+<div class="grid">
+<div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <h2 style="margin:0">Watchlist — live analysis <span id="tick" class="muted" style="font-weight:400"></span></h2>
+      <div id="wlfilter">
+        <a class="chip" data-f="all" style="border-color:#2f4f9e;color:#2f4f9e">All</a>
+        <a class="chip" data-f="enter">Buy</a>
+        <a class="chip" data-f="stalk">Buy-stop</a>
+        <a class="chip" data-f="wait">Wait</a>
+        <a class="chip" data-f="avoid">Avoid</a>
+      </div>
+    </div>
+    {% for e in errors %}<div class="alert stop">{{ e }}
+  {% set s = e.split(':')[0].strip() %}
+  {% if 'not added' not in e %} · <a href="/wl/remove?symbol={{ s }}" style="color:#c23b4b;font-weight:600">remove {{ s }}</a>{% endif %}
+</div>{% endfor %}
+    {% if wl %}
+    <table>
+    <tr><th>Symbol</th><th>Price</th><th>Day</th><th>Verdict</th><th>Setup / trigger</th><th>Win%</th><th></th></tr>
+    {% for r in wl %}
+    <tr data-vclass="{{ r.vclass }}">
+      <td><a href="/detail?symbol={{ r.sym }}&capital={{ capital|int }}&risk={{ risk }}"><b>{{ r.sym }}</b></a></td>
+      <td class="mono" data-ltp="{{ r.sym }}">₹{{ r.price }}</td>
+      <td class="mono {{ 'up' if r.chg>=0 else 'dn' }}">{{ r.chg }}%</td>
+      <td><span class="badge {{ r.vclass }}">{{ r.verdict }}</span></td>
+      <td class="mono">{{ r.setup }} @ {{ r.trigger }}</td>
+      <td class="mono">{{ r.wr }}</td>
+      <td><a href="/wl/remove?symbol={{ r.sym }}" style="color:#c23b4b">remove</a></td>
+    </tr>
+    {% endfor %}
+    </table>
+    {% else %}<p class="muted">Empty. Add stocks from scan results or the detail page — they'll be re-analysed with fresh data every time you open this dashboard.</p>{% endif %}
+    <form action="/wl/add" method="get" class="inline" style="margin-top:12px">
+      <input name="symbol" placeholder="Add symbol e.g. TITAN" required>
+      <input name="note" placeholder="note (optional)">
+      <button>Add to watchlist</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Portfolio — open positions (live P&L)</h2>
+    {% if positions %}
+    <div class="kpi">
+      <div><b>₹{{ total_deploy }}</b><small>deployed</small></div>
+      <div><b class="{{ 'up' if total_pnl>=0 else 'dn' }}">₹{{ total_pnl }}</b><small>open P&L</small></div>
+      <div><b>{{ positions|length }}</b><small>positions</small></div>
+    </div>
+    <table>
+    <tr><th>Symbol</th><th>Qty</th><th>Entry</th><th>LTP</th><th>P&L</th><th>R</th><th>Stop</th><th>Target</th><th>Manage</th></tr>
+    {% for p in positions %}
+    <tr style="{{ 'background:#fbecee' if p.flag=='stop' else ('background:#e8f6f0' if p.flag=='target' else '') }}">
+      <td><a href="/detail?symbol={{ p.symbol }}"><b>{{ p.symbol }}</b></a><br><span class="muted">{{ p.setup }}</span></td>
+      <td class="mono">{{ p.qty }}</td>
+      <td class="mono">₹{{ p.entry }}</td>
+      <td class="mono" data-pltp="{{ p.id }}">₹{{ p.ltp }}</td>
+      <td class="mono {{ 'up' if p.pnl>=0 else 'dn' }}" data-ppnl="{{ p.id }}">₹{{ p.pnl }}<br>{{ p.pnl_pct }}%</td>
+      <td class="mono {{ 'up' if p.r>=0 else 'dn' }}" data-pr="{{ p.id }}">{{ p.r }}R</td>
+      <td>
+        <form action="/pos/stop" method="post" class="inline">
+          <input type="hidden" name="id" value="{{ p.id }}">
+          <input name="stop" value="{{ p.stop }}" style="width:80px" class="mono">
+          <button title="update stop">↺</button>
+        </form>
+      </td>
+      <td class="mono">₹{{ p.target }}</td>
+      <td>
+        <form action="/pos/close" method="post" class="inline">
+          <input type="hidden" name="id" value="{{ p.id }}">
+          <input name="exit_price" value="{{ p.ltp }}" style="width:80px" class="mono">
+          <button class="ghost">Close</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+    </table>
+    {% else %}<p class="muted">No open positions. Take a trade from a detail page ("Log this trade") or add one manually below.</p>{% endif %}
+    <form action="/pos/open" method="post" class="inline" style="margin-top:12px;flex-wrap:wrap">
+      <input name="symbol" placeholder="Symbol" style="width:100px" required>
+      <input name="qty" placeholder="Qty" style="width:70px" required>
+      <input name="entry" placeholder="Entry ₹" style="width:90px" required>
+      <input name="stop" placeholder="Stop ₹" style="width:90px" required>
+      <input name="target" placeholder="Target ₹" style="width:90px" required>
+      <button>Log position</button>
+    </form>
+  </div>
+</div>
+
+<div>
+  <div class="card">
+    <h2>Trading journal</h2>
+    {% if journal %}
+    <div class="kpi" style="grid-template-columns:repeat(2,1fr)">
+      <div><b>{{ journal.n }}</b><small>closed trades</small></div>
+      <div><b>{{ journal.win_rate }}%</b><small>win rate</small></div>
+      <div><b class="{{ 'up' if journal.avg_r>=0 else 'dn' }}">{{ journal.avg_r }}R</b><small>avg R / trade</small></div>
+      <div><b class="{{ 'up' if journal.total_r>=0 else 'dn' }}">{{ journal.total_r }}R</b><small>total R earned</small></div>
+    </div>
+    <p class="muted">Positive average R is the only stat that matters long-term. <a href="/journal">Full journal →</a></p>
+    {% else %}
+    <p class="muted">No closed trades yet. Every position you close is journaled automatically with its R-multiple — the habit that separates professionals from hobbyists.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2>Discipline reminders</h2>
+    <p class="muted" style="line-height:1.7">
+      · Never risk more than {{ risk }}% per trade — the sizing box enforces it.<br>
+      · Stops only move <b>up</b>, never down.<br>
+      · At +2R: book half, stop to breakeven.<br>
+      · Regime bearish → half size or no new longs.<br>
+      · No setup on the watchlist? The correct trade is no trade.
+    </p>
+  </div>
+</div>
+</div>
+<script>
+// ---- watchlist verdict filter
+document.querySelectorAll('#wlfilter .chip').forEach(ch=>{
+  ch.style.cursor='pointer';
+  ch.onclick=()=>{
+    document.querySelectorAll('#wlfilter .chip').forEach(c=>{c.style.borderColor='#e3e9f0';c.style.color='#5c6b7a'});
+    ch.style.borderColor='#2f4f9e'; ch.style.color='#2f4f9e';
+    const f=ch.dataset.f;
+    document.querySelectorAll('tr[data-vclass]').forEach(tr=>{
+      tr.style.display=(f==='all'||tr.dataset.vclass===f)?'':'none';});
+  };
+});
+// ---- live LTP polling (only when Dhan is configured)
+{% if live %}
+async function poll(){
+  try{
+    const r=await fetch('/api/ltp'); const d=await r.json();
+    for(const [sym,ltp] of Object.entries(d.prices)){
+      const el=document.querySelector(`[data-ltp="${sym}"]`);
+      if(el) el.textContent='₹'+ltp.toFixed(2);
+    }
+    for(const p of d.positions){
+      const set=(sel,txt,pos)=>{const e=document.querySelector(sel);if(e){e.innerHTML=txt;
+        e.classList.toggle('up',pos);e.classList.toggle('dn',!pos);}};
+      const l=document.querySelector(`[data-pltp="${p.id}"]`); if(l) l.textContent='₹'+p.ltp.toFixed(2);
+      set(`[data-ppnl="${p.id}"]`,'₹'+p.pnl+'<br>'+p.pnl_pct+'%',p.pnl>=0);
+      set(`[data-pr="${p.id}"]`,p.r+'R',p.r>=0);
+      const row=l&&l.closest('tr');
+      if(row){row.style.background=p.stop_hit?'#fbecee':(p.target_hit?'#e8f6f0':'');}
+    }
+    document.getElementById('tick').textContent='· live '+d.ts;
+  }catch(e){}
+}
+poll(); setInterval(poll,15000);
+{% endif %}
+</script>
+</body></html>

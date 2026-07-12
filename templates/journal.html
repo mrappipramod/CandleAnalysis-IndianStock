@@ -1,0 +1,43 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Journal · ProTrader</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f7f9fc;font-family:'IBM Plex Sans',sans-serif;color:#1c2733;padding:28px 4vw}
+h1{font-family:'Fraunces',serif;font-size:22px}a{color:#2f4f9e}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e3e9f0;border-radius:14px;overflow:hidden}
+th{font-size:11px;text-transform:uppercase;color:#5c6b7a;text-align:left;padding:11px 14px;border-bottom:1px solid #e3e9f0;background:#fbfcfe}
+td{padding:11px 14px;border-bottom:1px solid #eef2f6;font-size:13.5px}
+.mono{font-family:'IBM Plex Mono',monospace}.up{color:#0e8a5f}.dn{color:#c23b4b}
+.kpi{display:flex;gap:12px;margin:14px 0}
+.kpi div{background:#fff;border:1px solid #e3e9f0;border-radius:10px;padding:12px 18px;text-align:center}
+.kpi b{display:block;font-family:'IBM Plex Mono',monospace;font-size:17px}
+.kpi small{color:#5c6b7a;font-size:11px}
+</style></head><body>
+<h1>Trading journal</h1>
+<p><a href="/">← dashboard</a></p>
+{% if stats %}
+<div class="kpi">
+<div><b>{{ stats.n }}</b><small>trades</small></div>
+<div><b>{{ stats.win_rate }}%</b><small>win rate</small></div>
+<div><b class="{{ 'up' if stats.avg_r>=0 else 'dn' }}">{{ stats.avg_r }}R</b><small>avg R</small></div>
+<div><b class="up">{{ stats.best_r }}R</b><small>best</small></div>
+<div><b class="dn">{{ stats.worst_r }}R</b><small>worst</small></div>
+<div><b class="{{ 'up' if stats.total_r>=0 else 'dn' }}">{{ stats.total_r }}R</b><small>total R</small></div>
+</div>
+<table>
+<tr><th>Symbol</th><th>Setup</th><th>Qty</th><th>Entry</th><th>Stop</th><th>Exit</th><th>P&L ₹</th><th>R</th></tr>
+{% for p in closed %}
+{% set risk = (p.entry - p.stop) if (p.entry - p.stop) > 0.01 else 0.01 %}
+{% set r = ((p.exit_price - p.entry) / risk) %}
+<tr>
+<td><b>{{ p.symbol }}</b></td><td>{{ p.setup or '—' }}</td>
+<td class="mono">{{ p.qty }}</td>
+<td class="mono">₹{{ p.entry }}</td><td class="mono">₹{{ p.stop }}</td>
+<td class="mono">₹{{ p.exit_price }}</td>
+<td class="mono {{ 'up' if p.exit_price>=p.entry else 'dn' }}">₹{{ '%.2f'|format((p.exit_price-p.entry)*p.qty) }}</td>
+<td class="mono {{ 'up' if r>=0 else 'dn' }}">{{ '%.2f'|format(r) }}R</td>
+</tr>
+{% endfor %}
+</table>
+{% else %}<p>No closed trades yet.</p>{% endif %}
+</body></html>

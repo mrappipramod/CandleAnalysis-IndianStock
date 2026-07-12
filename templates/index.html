@@ -1,0 +1,34 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ProTrader · NSE swing desk</title>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f7f9fc;font-family:'IBM Plex Sans',sans-serif;color:#1c2733;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.box{background:#fff;border:1px solid #e3e9f0;border-radius:16px;padding:36px;width:min(560px,92vw);box-shadow:0 8px 28px rgba(28,39,51,.06)}
+h1{font-family:'Fraunces',serif;font-size:26px;margin:0 0 4px}h1 span{color:#2f4f9e}
+p{color:#5c6b7a;font-size:13.5px;margin:0 0 8px;line-height:1.5}
+ol{color:#5c6b7a;font-size:12.5px;margin:0 0 20px;padding-left:18px;line-height:1.7}
+label{font-size:11px;font-weight:600;color:#5c6b7a;text-transform:uppercase;letter-spacing:.08em}
+textarea,input{width:100%;box-sizing:border-box;padding:12px 14px;margin:6px 0 16px;border:1px solid #d8dee8;border-radius:10px;font:inherit;font-size:14px}
+button{width:100%;padding:13px;background:#2f4f9e;color:#fff;border:0;border-radius:10px;font:600 15px 'IBM Plex Sans';cursor:pointer}
+button:hover{background:#26417f}
+.row{display:flex;gap:12px}.row>div{flex:1}
+</style></head><body>
+<form class="box" method="get" action="/scan">
+<h1>Pro<span>Trader</span> — NSE swing desk</h1>
+<p>The professional checklist, in order. Fail an early step and the trade dies there:</p>
+<ol>
+<li><b>Regime</b> — Nifty trend must support longs</li>
+<li><b>Relative strength</b> — buy leaders, not laggards</li>
+<li><b>Structure</b> — stacked EMAs + rising swing lows</li>
+<li><b>Setup</b> — pullback-to-support or breakout base</li>
+<li><b>Trigger</b> — exact price that proves buyers returned</li>
+<li><b>Risk & room</b> — structural stop, ≥2R to resistance, fixed ₹ risk</li>
+</ol>
+<label>Watchlist (comma-separated NSE symbols)</label>
+<textarea name="symbols" rows="2" required>{{ wl }}</textarea>
+<div class="row">
+<div><label>Capital (₹)</label><input name="capital" value="100000"></div>
+<div><label>Risk per trade (%)</label><input name="risk" value="1"></div>
+</div>
+<button type="submit">Run the checklist</button>
+</form></body></html>
